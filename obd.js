@@ -339,7 +339,7 @@ function setSync(c, name, off) {   // pieces of a split gauge clip stay in step 
 // ---------- drawing ----------
 const FONT = '"Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif', A0 = Math.PI * 0.75, A1 = Math.PI * 2.25;
 const WIDGETS = { speed: 'Speed', rpm: 'Engine speed (RPM)', gear: 'Gear', cool: 'Coolant temperature', fuel: 'Fuel rate', map: 'Route' };
-const LAYOUTS = { hud: 'Full-screen HUD (glass cards)', dash: 'Map and instrument panel', bar: 'Dashboard bar', speedo: 'Speedometer', numbers: 'Numbers only' };
+const LAYOUTS = { hud: 'Full-screen HUD (glass cards)', dash: 'Map and instrument panel', race: 'Touring car', bar: 'Dashboard bar', speedo: 'Speedometer', numbers: 'Numbers only' };
 const maxOf = (s, floor, step) => s.max || (s.max = Math.max(floor, Math.ceil(s.v.reduce((m, v) => Math.max(m, v), 0) / step) * step));
 const has = (log, k) => !!(k === 'speed' ? log.speed : k === 'rpm' ? log.series[RPM] : k === 'gear' ? log.gear : k === 'cool' ? log.series[COOL] : k === 'fuel' ? log.series[FUEL] : log.route);
 
@@ -371,14 +371,16 @@ function route(log, t, x, y, s, acc) {   // centred at x,y in an s x s box
   ctx.beginPath(); ctx.arc(X(now), Y(now), 6, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
 }
 // panel colour and transparency: c.obdPanel, c.obdClear (0 = solid, 100 = no background). Only the background: the numbers stay solid.
-const isFull = c => c.obdLayout === 'hud' || c.obdLayout === 'dash';   // cards over the whole picture, each one can be dragged
-const panelOf = c => (c.obdLayout === 'hud' ? { color: c.obdPanel || '#dce3ea', clear: c.obdClear ?? 22 } : c.obdLayout === 'dash' ? { color: c.obdPanel || '#15171b', clear: c.obdClear ?? 8 } : { color: c.obdPanel || '#0a0c10', clear: c.obdClear ?? 38 });
+const isFull = c => ['hud', 'dash', 'race'].includes(c.obdLayout);   // cards over the whole picture, each one can be dragged
+const panelOf = c => (c.obdLayout === 'hud' ? { color: c.obdPanel || '#dce3ea', clear: c.obdClear ?? 22 } : c.obdLayout === 'dash' ? { color: c.obdPanel || '#15171b', clear: c.obdClear ?? 8 } : c.obdLayout === 'race' ? { color: c.obdPanel || '#0b0c10', clear: c.obdClear ?? 12 } : { color: c.obdPanel || '#0a0c10', clear: c.obdClear ?? 38 });
 const rgba = (hex, a) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(',')},${a})`;
 const panelFill = c => { const p = panelOf(c); return rgba(p.color, 1 - p.clear / 100); };
 function panel(w, h, r, fill) { ctx.fillStyle = fill; ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, r); ctx.fill(); }
 
 // ---------- full-screen HUD: cards fixed to the edges of the picture; a card without data in the log is left out ----------
 const CARDS = { trip: 'Trip time and sectors', map: 'Route', status: 'Status labels', sensors: 'Sensor values', trace: 'Trace (last 12 s)', main: 'Speed, gear and RPM', g: 'G-force' };
+const RACE = { tower: 'Timing tower', track: 'Route', race: 'Race dash', force: 'Acceleration and brake bars' };
+const cardsOf = c => ({ dash: DASH, race: RACE }[c.obdLayout] || CARDS);
 const DASH = { nav: 'Map', panel: 'Instrument panel' }, PARTS = { dials: 'Speed and RPM dials', gear: 'Gear', slope: 'Road slope', clock: 'Clock', elapsed: 'Elapsed time', dist: 'Distance', alt: 'Altitude', accel: 'Acceleration', state: 'State (braking, cruising…)' };
 const MONO = '"Space Mono", "Cascadia Mono", Consolas, "SF Mono", monospace', SECTOR = ['S1', 'S2', 'S3'];
 const find = (log, re) => { const k = Object.keys(log.series).find(p => re.test(p) && log.series[p].t.length > 1); return k && log.series[k]; };
@@ -386,8 +388,8 @@ const SENSORS = [['BOOST', /boost/i, 2, 10], ['ECT', /^engine coolant temp/i, 0,
 const sensorsOf = log => log.sensors || (log.sensors = SENSORS.map(([n, re, dec, hold]) => ({ n, s: find(log, re), dec, hold })).filter(x => x.s).slice(0, 4));
 const tripFor = log => (log.trip === undefined ? (log.trip = tripOf(log)) : log.trip);
 const lightPanel = c => (p => parseInt(p.slice(1, 3), 16) * 0.3 + parseInt(p.slice(3, 5), 16) * 0.59 + parseInt(p.slice(5, 7), 16) * 0.11 > 120)(panelOf(c).color);
-const hudInk = c => c.obdText || (lightPanel(c) ? '#15181d' : '#f4f6f8'), hudA = c => c.obdA || (c.obdLayout === 'dash' ? (lightPanel(c) ? '#1c7ed6' : '#8fd3f5') : lightPanel(c) ? '#0b7a6b' : '#2dd4bf'), hudB = c => c.obdB || (c.obdLayout === 'dash' ? '#e5483a' : '#e11d48');   // until a colour is chosen it fits the panel: dark on light, light on dark
-const hasCard = (log, k) => (k === 'map' ? !!log.route : k === 'sensors' ? sensorsOf(log).length > 0 : k === 'status' || k === 'panel' ? true : k === 'nav' ? !!navOf(log) : !!log.speed);
+const hudInk = c => c.obdText || (lightPanel(c) ? '#15181d' : '#f4f6f8'), hudA = c => c.obdA || (c.obdLayout === 'dash' ? (lightPanel(c) ? '#1c7ed6' : '#8fd3f5') : c.obdLayout === 'race' ? (lightPanel(c) ? '#c2570c' : '#ff9f1c') : lightPanel(c) ? '#0b7a6b' : '#2dd4bf'), hudB = c => c.obdB || ({ dash: '#e5483a', race: '#e10600' }[c.obdLayout] || '#e11d48');   // until a colour is chosen it fits the panel: dark on light, light on dark
+const hasCard = (log, k) => (k === 'map' || k === 'track' ? !!log.route : k === 'sensors' ? sensorsOf(log).length > 0 : k === 'status' || k === 'panel' ? true : k === 'nav' ? !!navOf(log) : !!log.speed);
 const mmss = (s, d = 0) => { const k = 10 ** d, n = Math.floor(Math.max(0, s) * k) / k; return `${String(Math.floor(n / 60)).padStart(2, '0')}:${(n % 60).toFixed(d).padStart(d ? 3 + d : 2, '0')}`; };
 
 function drawCards(c, log, t, sc) {
@@ -413,7 +415,7 @@ function drawCards(c, log, t, sc) {
     cards.push({ k, x: px, y: py, w, h, hx, hy });
     ctx.save(); ctx.translate(px, py); ctx.scale(z, z); ctx.translate(-x, -y);
   };
-  (c.obdLayout === 'dash' ? drawDash : drawHud)({ c, log, t, vw, vh, M, tall, ink, dim, A, B, p, a, on, tr, S, tx, card, line, bar, i, cuts, sec, km, zoom, place });
+  ({ dash: drawDash, race: drawRace }[c.obdLayout] || drawHud)({ c, log, t, vw, vh, M, tall, ink, dim, A, B, p, a, on, tr, S, tx, card, line, bar, i, cuts, sec, km, zoom, place });
   hudNow = { id: c.id, sc, vw, vh, cards };
   if (!exporting && state.sel === c.id) {   // the cards can be dragged: show their edges while the clip is selected
     ctx.lineWidth = 1.5; ctx.strokeStyle = '#19d3c5'; ctx.setLineDash([7, 5]);
@@ -623,6 +625,76 @@ function drawDash({ c, log, t, vw, vh, M, ink, dim, A, B, p, a, on, tr, S, tx, l
   ctx.restore();
 }
 
+// ---------- touring car: timing tower, route, race dash with shift lights, acceleration and brake bars ----------
+const LEDS = ['#22c55e', '#22c55e', '#22c55e', '#22c55e', '#facc15', '#facc15', '#facc15', '#facc15', '#ef4444', '#ef4444', '#ef4444', '#ef4444'], BEST = '#a21caf';
+function drawRace({ c, log, t, vw, vh, M, tall, ink, dim, A, B, p, a, on, tr, S, tx, line, i, cuts, km, place }) {
+  const say = (s, x, y, size, color = ink, align = 'left', weight = 700) => tx(s, x, y, size, color, align, 'italic ' + weight, DIN), none = '–', low = vh - M;
+  const shape = (q, fill) => { ctx.beginPath(); q.forEach((d, n) => (n ? ctx.lineTo(...d) : ctx.moveTo(...d))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); };
+  const body = (x, y, w, h, k = 12) => { shape([[x + k, y], [x + w - k, y], [x + w, y + k], [x + w, y + h - k], [x + w - k, y + h], [x + k, y + h], [x, y + h - k], [x, y + k]], rgba(p.color, a)); ctx.lineWidth = 1.2; ctx.strokeStyle = rgba(ink, 0.28 * a); ctx.stroke(); };
+  const tab = (x, y, w, h, fill) => shape([[x + 6, y], [x + w, y], [x + w - 6, y + h], [x, y + h]], fill);   // slanted label
+  const sp = valueAt(S[log.speed], t, 5), rpm = valueAt(S[RPM], t, 5), top = tr && i >= 0 ? tr.top[i] : 0;
+  if (on('tower')) {   // the drive split into 3 equal distances; purple = the fastest one so far
+    const w = 226, h = 148, x = M, y = M, from = k => (k ? cuts[k] : Math.max(0, tr.t[0])), took = k => cuts[k + 1] - from(k), done = cuts ? [0, 1, 2].filter(k => t >= cuts[k + 1]) : [], best = done.length > 1 ? done.reduce((m, k) => (took(k) < took(m) ? k : m)) : -1;
+    place('tower', x, y, w, h); body(x, y, w, h);
+    tab(x + 10, y + 9, 82, 21, B); say('TIMING', x + 51, y + 20, 13, '#fff', 'center', 800); say(clock(log.clock0 + t), x + w - 12, y + 20, 15, ink, 'right');
+    if (cuts) [0, 1, 2].forEach(k => {
+      const yy = y + 38 + k * 25, now = t >= from(k) && t < cuts[k + 1], ended = t >= cuts[k + 1];
+      shape([[x + 10, yy], [x + w - 10, yy], [x + w - 10, yy + 22], [x + 10, yy + 22]], now ? rgba(A, 0.28) : rgba(ink, 0.07));
+      say('S' + (k + 1), x + 19, yy + 12, 14, now ? A : ink); say(ended || now ? Math.round(tr.total / 3 / Math.max(1, ended ? took(k) : Infinity) * 3600) || '' : '', x + 120, yy + 12, 12, dim, 'right'); if (ended) say('km/h', x + 124, yy + 12, 9, dim);
+      if (k === best) tab(x + w - 74, yy + 2, 62, 18, BEST);
+      say(ended ? mmss(took(k), 1) : now ? mmss(t - from(k), 1) : '--:--', x + w - 18, yy + 12, 14, k === best ? '#fff' : ended || now ? ink : dim, 'right');
+    });
+    say('TOTAL', x + 14, y + h - 16, 10, A); say(`${km.toFixed(1)} / ${tr.total.toFixed(1)} km`, x + 56, y + h - 16, 13); say(mmss(Math.min(t, log.dur)), x + w - 14, y + h - 16, 16, ink, 'right');
+    ctx.restore();
+  }
+  if (on('track')) {
+    const w = 190, h = 170, x = vw - M - w, y = M, R = log.route, n = R.t.length, step = Math.max(1, Math.floor(n / 500)), P = q => [x + 37 + R.x[q] * 116, y + 42 + R.y[q] * 116], now = Math.max(0, idx(R.t, t)), path = to => { const q = []; for (let k = 0; k < to; k += step) q.push(P(k)); q.push(P(to)); return q; };
+    place('track', x, y, w, h); body(x, y, w, h);
+    tab(x + 10, y + 9, 70, 21, B); say('ROUTE', x + 45, y + 20, 13, '#fff', 'center', 800);
+    line(path(n - 1), rgba(ink, 0.9), 5); line(path(n - 1), rgba(p.color, 1), 2.4); line(path(now), A, 3.4);
+    const s = P(0), m = P(now); shape([[s[0] - 4, s[1] - 4], [s[0] + 4, s[1] - 4], [s[0] + 4, s[1] + 4], [s[0] - 4, s[1] + 4]], ink);
+    ctx.beginPath(); ctx.arc(...m, 6, 0, 7); ctx.fillStyle = B; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.restore();
+  }
+  if (on('race')) {
+    const w = 480, h = 172, x = vw / 2 - w / 2, y = low - h, cx = x + w / 2, cy = y + 85, r = 50, rev = S[RPM], max = rev ? maxOf(rev, 6000, 1000) : maxOf(S[log.speed], 120, 20), v = rev ? rpm : sp, u = v == null ? 0 : Math.min(1, v / max), ang = q => A0 + (A1 - A0) * q;
+    place('race', x, y, w, h); body(x, y, w, h, 18);
+    if (rev) {   // shift lights: from half of the highest RPM in this log up to that RPM
+      const peak = rev.peak || (rev.peak = rev.v.reduce((m, q) => Math.max(m, q), 0)), lit = rpm == null ? 0 : Math.round((rpm / peak - 0.5) * 2 * LEDS.length);
+      LEDS.forEach((q, k) => { ctx.beginPath(); ctx.arc(cx + (k - 5.5) * 18, y + 15, 5, 0, 7); ctx.fillStyle = k < lit ? q : rgba(ink, 0.16); ctx.fill(); });
+    }
+    const ring = (f, to, color, lw, rad = r) => { ctx.beginPath(); ctx.arc(cx, cy, rad, ang(f), ang(to)); ctx.lineWidth = lw; ctx.lineCap = 'butt'; ctx.strokeStyle = color; ctx.stroke(); };
+    ring(0, 1, rgba(ink, 0.2), 13); if (u > 0) ring(0, u, A, 13); if (rev) ring(0.9, 1, B, 2.5, r + 9);   // red = the top of the scale, not the engine's real limit
+    for (let q = 0; q <= max; q += rev ? 1000 : 20) { const g = ang(q / max); line([[cx + Math.cos(g) * (r - 7), cy + Math.sin(g) * (r - 7)], [cx + Math.cos(g) * (r + 7), cy + Math.sin(g) * (r + 7)]], p.color, 2); }
+    const kmh = sp == null ? none : String(Math.round(sp)), gear = log.gear && (sp != null && sp < 3 ? null : valueAt(log.gear, t, 2, false)), L = x + 22;
+    if (rev && log.gear) { say(gear == null ? none : gear.toFixed(0), cx - 2, cy - 2, 54, ink, 'center', 800); say(log.gear.est ? 'GEAR (EST.)' : 'GEAR', cx, cy + 35, 8.5, A, 'center'); }
+    else if (rev) { say(rpm == null ? none : (rpm / 1000).toFixed(1), cx - 2, cy - 2, 34, ink, 'center', 800); say('x1000 RPM', cx, cy + 35, 8.5, A, 'center'); }
+    else { say(kmh, cx - 2, cy - 2, 42, ink, 'center', 800); say('KM/H', cx, cy + 35, 10, A, 'center'); }
+    if (rev) { say('SPEED', L, y + 40, 11, A); const sw = say(kmh, L - 2, y + 72, 56, ink, 'left', 800); say('KM/H', L + sw + 6, y + 86, 11, dim); say('RPM', L, y + 114, 11, A); say(rpm == null ? none : String(Math.round(rpm / 10) * 10), L + 30, y + 113, 18); }
+    else { const past = tr && i >= 0 ? t - tr.t[0] : 0; say('AVERAGE', L, y + 44, 11, A); const sw = say(past > 5 ? String(Math.round(km / past * 3600)) : none, L - 2, y + 74, 48, ink, 'left', 800); say('KM/H', L + sw + 6, y + 86, 11, dim); }
+    sensorsOf(log).filter(q => rev || q.n !== 'AVG').forEach((q, k) => {   // without RPM the average is already on the left
+      const sx = x + 322 + (k % 2) * 80, sy = y + 40 + Math.floor(k / 2) * 46, z = valueAt(q.s, t, q.hold), unit = /℃|°C/.test(q.s.u) ? '°C' : q.s.u, hot = q.n === 'ECT' && z >= 108;
+      say({ ECT: 'WATER TMP', OIL: 'OIL TMP', BAT: 'BATTERY', AVG: 'AVERAGE' }[q.n] || q.n, sx, sy, 10, A); const zw = say(z == null ? none : z.toFixed(q.dec), sx, sy + 20, 22, z == null ? dim : hot ? B : ink); if (z != null) say(unit, sx + zw + 3, sy + 24, 9, dim);
+    });
+    shape([[x + 1, y + 134], [x + w - 1, y + 134], [x + w - 1, y + h - 18], [x + w - 18, y + h - 1], [x + 18, y + h - 1], [x + 1, y + h - 18]], rgba(ink, 0.1));
+    [['RUNNING TIME', mmss(Math.min(t, log.dur), 1), L, 'left'], ['DISTANCE', km.toFixed(2) + ' km', cx, 'center'], ['TOP SPEED', Math.round(top) + ' km/h', x + w - 22, 'right']].forEach(([n, q, sx, at]) => { say(n, sx, y + 143, 9, A, at); say(q, sx, y + 158, 16, ink, at); });
+    ctx.restore();
+  }
+  if (on('force') && tr) {   // pedals when the log has them, else how hard the car speeds up and brakes
+    const thr = find(log, /throttle position|accelerator pedal/i), brk = find(log, /brake/i), g = valueAt(tr.g, t, 5), q = idx(tr.g.t, t), w = 132, h = 172, x = vw - M - w, y = low - h - (tall ? h + 12 : 0);   // on a tall picture it sits above the dash
+    const bars = thr ? [['THR', valueAt(thr, t, 5), 100, '#22c55e'], ...(brk ? [['BRK', valueAt(brk, t, 5), 100, B]] : [])] : [['ACC', g == null ? null : Math.max(0, g), 0.5, '#22c55e'], ['BRK', g == null ? null : Math.max(0, -g), 0.5, B]];
+    place('force', x, y, w, h); body(x, y, w, h);
+    bars.forEach(([n, v, full, color], k) => {
+      const bx = x + 14 + k * 27, by = y + 14, bh = h - 46, f = Math.max(0, Math.min(1, (v || 0) / full));
+      shape([[bx, by], [bx + 19, by], [bx + 19, by + bh], [bx, by + bh]], rgba(ink, 0.14)); if (f > 0) shape([[bx, by + bh * (1 - f)], [bx + 19, by + bh * (1 - f)], [bx + 19, by + bh], [bx, by + bh]], color);
+      for (let m = 1; m < 10; m++) line([[bx, by + bh * m / 10], [bx + 19, by + bh * m / 10]], p.color, 1.2);
+      say(n, bx + 9.5, y + h - 17, 11, v == null ? dim : ink, 'center');
+    });
+    const gx = x + 74; say('G-FORCE', gx, y + 22, 10, A); say(g == null ? none : Math.abs(g).toFixed(2), gx, y + 44, 24, ink, 'left', 800); say('PEAK', gx, y + 72, 10, A); say((q >= 0 ? tr.peak[q] : 0).toFixed(2), gx, y + 90, 18); if (!thr) { say('FULL BAR', gx, y + 112, 8.5, dim); say('0.5 g', gx, y + 124, 10, dim); }
+    ctx.restore();
+  }
+}
+
 // ---------- drag a HUD card on the picture (runs before the app's own canvas dragging) ----------
 let hudNow = null;   // the cards as last drawn
 function cardAt(e) {
@@ -763,7 +835,7 @@ window.fxInspector = c => {
     + `<div class="row" style="justify-content:flex-start"><button type="button" data-obd="log">${!log ? 'Choose the log file…' : car.gps ? 'Add a car log (CSV)…' : 'Use another log…'}</button><button type="button" data-obd="gps">${c.obdGps || (car && car.gps) ? 'Use another GPS file…' : 'Add a GPS file…'}</button>${c.obdGps ? '<button type="button" data-obd="nogps">Remove GPS</button>' : ''}</div>`
     + (c.obdGps ? `<p class="muted">${gps ? `GPS track: ${esc(gps.name)}. ${car ? fitText(car, gps) : ''}` : 'The GPS file is not in this browser. Choose it again.'}</p>${car && gps ? '<div class="row" style="justify-content:flex-start"><button type="button" data-obd="match" title="Compares the speed in both files and moves the GPS track to where they fit">Sync GPS with OBD2</button></div>' : ''}<label>Move the GPS track by hand (s, minus = earlier)</label><input type="number" step="0.1" data-f="obdGpsOff" value="${c.obdGpsOff || 0}">` : '')
     + `<label>Layout</label><select data-f="obdLayout">${Object.entries(LAYOUTS).map(([k, n]) => `<option value="${k}" ${(c.obdLayout || 'bar') === k ? 'selected' : ''}>${n}</option>`).join('')}</select>`
-    + (log && hud ? Object.entries(dash ? DASH : CARDS).map(([k, n]) => `<label${hasCard(log, k) ? '' : ' class="muted"'}><input type="checkbox" data-f="hud_${k}" ${!hasCard(log, k) ? 'disabled' : c['hud_' + k] !== false ? 'checked' : ''}> ${n}${hasCard(log, k) ? '' : k === 'nav' && log.route ? ' (choose the log file again to get it)' : ' (not in this log)'}</label>${hasCard(log, k) ? `<input type="range" min="50" max="250" step="5" data-obdsize="${k}" value="${Math.round(((c.hudSize || {})[k] || 1) * 100)}" title="Size of this card" aria-label="${n}: size">` : ''}`).join('') : log ? Object.entries(WIDGETS).map(([k, n]) => `<label${has(log, k) ? '' : ' class="muted"'}><input type="checkbox" data-f="obd_${k}" ${!has(log, k) ? 'disabled' : c['obd_' + k] !== false ? 'checked' : ''}> ${n}${has(log, k) ? '' : ' (not in this log)'}</label>`).join('') : '')
+    + (log && hud ? Object.entries(cardsOf(c)).map(([k, n]) => `<label${hasCard(log, k) ? '' : ' class="muted"'}><input type="checkbox" data-f="hud_${k}" ${!hasCard(log, k) ? 'disabled' : c['hud_' + k] !== false ? 'checked' : ''}> ${n}${hasCard(log, k) ? '' : k === 'nav' && log.route ? ' (choose the log file again to get it)' : ' (not in this log)'}</label>${hasCard(log, k) ? `<input type="range" min="50" max="250" step="5" data-obdsize="${k}" value="${Math.round(((c.hudSize || {})[k] || 1) * 100)}" title="Size of this card" aria-label="${n}: size">` : ''}`).join('') : log ? Object.entries(WIDGETS).map(([k, n]) => `<label${has(log, k) ? '' : ' class="muted"'}><input type="checkbox" data-f="obd_${k}" ${!has(log, k) ? 'disabled' : c['obd_' + k] !== false ? 'checked' : ''}> ${n}${has(log, k) ? '' : ' (not in this log)'}</label>`).join('') : '')
     + (log && dash ? `<h3>On the instrument panel</h3>${Object.entries(PARTS).map(([k, n]) => `<label><input type="checkbox" data-f="dash_${k}" ${c['dash_' + k] !== false ? 'checked' : ''}> ${n}</label>`).join('')}` : '')
     + (log && dash && navOf(log) ? `<h3>Map</h3>${rng('obdMapW', 'Area shown (metres across)', 200, 1200, 50, 550)}<div class="row" style="justify-content:flex-start"><button type="button" data-obd="ways">${log.ways ? 'Load the streets again' : 'Load streets (online)'}</button></div><p class="muted">${log.ways ? 'Streets © OpenStreetMap contributors, saved in this browser.' : 'Without streets the map shows only your route. Loading them sends your route once to overpass-api.de, a public OpenStreetMap service.'}</p>` : '')
     + (hud ? `<p class="muted">Drag a card on the picture to move it. It snaps to the edges and the centre; hold Alt to place it freely. The slider under each card sets its size.</p><div class="row" style="justify-content:flex-start"><button type="button" data-obd="reset" ${c.hudPos || c.hudSize ? '' : 'disabled'}>Reset positions and sizes</button></div>` : '')
@@ -776,7 +848,7 @@ window.fxInspector = c => {
     + `<p class="muted" id="obd-now">${syncInfo(c)}</p>`
     + `<h3>Look</h3>` + num('start', 'Start (s)') + num('dur', 'Duration (s)') + (hud ? rng('size', 'Size of all cards', 30, 90, 1, 56) : rng('x', 'Position X (%)', 0, 100, 1, 50) + rng('y', 'Position Y (%)', 0, 100, 1, 82) + rng('size', 'Size', 8, 300, 1, 56))
     + `<label>Panel transparency (%)</label><input type="range" min="0" max="100" step="1" data-f="obdClear" value="${pn.clear}">` + rng('opacity', 'Opacity of everything', 0, 1, 0.01, 1) + color('obdPanel', 'Panel colour', pn.color)
-    + (hud ? color('obdText', 'Text colour', hudInk(c)) + color('obdA', dash ? 'Colour 1 (driven route, dials)' : 'Colour 1 (sectors, trace)', hudA(c)) + color('obdB', dash ? 'Colour 2 (arrow, needles, gear, car)' : 'Colour 2 (gear, REC, dots)', hudB(c)) : color('accent', 'Gauge colour', '#19d3c5') + color('color', 'Number colour', '#ffffff'))
+    + (hud ? color('obdText', 'Text colour', hudInk(c)) + color('obdA', dash ? 'Colour 1 (driven route, dials)' : c.obdLayout === 'race' ? 'Colour 1 (labels, RPM ring, driven route)' : 'Colour 1 (sectors, trace)', hudA(c)) + color('obdB', dash ? 'Colour 2 (arrow, needles, gear, car)' : c.obdLayout === 'race' ? 'Colour 2 (titles, brake, position)' : 'Colour 2 (gear, REC, dots)', hudB(c)) : color('accent', 'Gauge colour', '#19d3c5') + color('color', 'Number colour', '#ffffff'))
     + rng('fadeIn', 'Fade in (s)', 0, 5, 0.1, 0) + rng('fadeOut', 'Fade out (s)', 0, 5, 0.1, 0);
 };
 const sel = () => { const c = selClip(); return c && c.fxType === 'obd' ? c : null; };

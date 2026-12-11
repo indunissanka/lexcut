@@ -16,7 +16,7 @@ A video editor that runs in your browser on a Mac, with AI voice, subtitles and 
 **Text, titles and effects**
 - Text animations (fade, slide, pop, typewriter, word by word…), animated titles and lower thirds, custom fonts
 - Effect clips: particles (snow, rain, confetti…), lens flares, light leaks, film grain, glitch, letterbox, graphics. You can save your own presets.
-- OBD2 gauges: speed, RPM, gear, coolant, fuel and route from a Car Scanner CSV log, drawn live over the video and kept in sync when you cut it. Five layouts, including a full-screen HUD and a map with an instrument panel, with panel transparency and colours. GPS files (GPX, KML, TCX, NMEA, CSV) work on their own or together with a car log. One button lines up the GPS with the car log, another lines up the gauges with the video
+- OBD2 gauges: speed, RPM, gear, coolant, fuel and route from a Car Scanner CSV log, drawn live over the video and kept in sync when you cut it. Six layouts, including a full-screen HUD, a map with an instrument panel and a touring car race dash, with panel transparency and colours. GPS files (GPX, KML, TCX, NMEA, CSV) work on their own or together with a car log. One button lines up the GPS with the car log, another lines up the gauges with the video
 
 **Audio**
 - Per-clip EQ, rumble filter, compressor, noise removal and voice enhancement
