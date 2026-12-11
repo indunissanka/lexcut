@@ -28,7 +28,7 @@ ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_BODY = 1_000_000
 MAX_VISION = 16_000_000  # a few dozen small JPEG frames as base64
 MAX_AUDIO = 300_000_000  # 16 kHz 16-bit mono is about 115 MB per hour
-VENV_PY = HERE / ".venv" / "bin" / "python"
+VENV_PY = HERE / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 WHISPER_MODELS = {"large-v3": "mlx-community/whisper-large-v3-mlx", "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
                   "sinhala": "SinhaSpeech/whisper-small-sinhala-run12-best"}   # Whisper fine-tuned on Sinhala (Apache-2.0), runs in the voice environment
 
