@@ -92,6 +92,10 @@ py -3.11 -m venv .venv
 
 Open http://localhost:8765/ in Chrome. Keep the PowerShell window open while you edit; Ctrl+C stops LexCut. The first subtitle run downloads the Whisper model (about 3 GB).
 
+### Update
+
+In the `lexcut` folder, run `git pull`. On a Mac, then run `./install.sh` again (with the same options as before); it updates the packages and keeps your models, voices and projects. Stop LexCut and start it again, then reload the page in Chrome.
+
 ## Install with an AI agent
 
 Claude Code, Codex, Gemini CLI, Cursor or any other AI agent that can run commands on your computer can install LexCut for you. A chat website that cannot run commands can only tell you the steps.

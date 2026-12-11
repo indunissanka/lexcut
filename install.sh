@@ -27,8 +27,10 @@ TTS_VENV="${LEXCUT_TTS_VENV:-$HOME/.opencut/venv-tts}"
 PORT="${LEXCUT_PORT:-8765}"
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
-[ "$(uname -s)" = Darwin ] || { echo "LexCut needs macOS."; exit 1; }
-[ "$(uname -m)" = arm64 ] || echo "Warning: transcription (mlx-whisper) needs Apple Silicon; it will not work on this Mac."
+[ "$(uname -s)" = Darwin ] || { echo "This script is for macOS. For Windows, see the Windows section in README.md."; exit 1; }
+# mlx (transcription) has no packages for Intel Macs or for macOS before 14
+[ "$(uname -m)" = arm64 ] || { echo "LexCut needs a Mac with Apple Silicon (M1 or later). If this is one, turn off \"Open using Rosetta\" for Terminal."; exit 1; }
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 14 ] || { echo "LexCut needs macOS 14 or later. This Mac has $(sw_vers -productVersion)."; exit 1; }
 
 # 1. System tools
 say "System tools (Homebrew, Python 3.11, ffmpeg)"
@@ -57,7 +59,9 @@ if [ "$VOICE" = 1 ]; then
   # Sinhala voice: Piper model trained on OpenSLR 30 (MIT), https://huggingface.co/chan4lk/piper-tts-sinhala
   mkdir -p "$ROOT/models/piper"
   for f in si_LK-sinhala-medium.onnx si_LK-sinhala-medium.onnx.json; do
-    [ -s "$ROOT/models/piper/$f" ] || curl -fL --progress-bar -o "$ROOT/models/piper/$f" "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/$f"
+    [ -s "$ROOT/models/piper/$f" ] && continue
+    curl -fL --progress-bar -o "$ROOT/models/piper/$f.part" "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/$f"
+    mv "$ROOT/models/piper/$f.part" "$ROOT/models/piper/$f"   # only a complete download gets the real name
   done
   echo "The XTTS voice model (~2 GB) downloads the first time you create a voice, after you accept its licence in the app."
 fi
