@@ -381,7 +381,7 @@ function trackPoint(c, u, v) {   // clip-frame coordinates (0..1) to canvas pixe
   const [sw, sh] = dims(c), cl = (c.cropL || 0) / 100, cr = (c.cropR || 0) / 100, ct = (c.cropT || 0) / 100, cb = (c.cropB || 0) / 100, cw = sw * (1 - cl - cr), ch = sh * (1 - ct - cb), k = Math.min(W / cw, H / ch) * (c.scale ?? 1);
   return [W / 2 + (c.px || 0) * W / 100 + ((u - cl) / (1 - cl - cr) - 0.5) * cw * k, H / 2 + (c.py || 0) * H / 100 + ((v - ct) / (1 - ct - cb) - 0.5) * ch * k];
 }
-async function trackRun(c, u0, v0, half, onProgress) {
+async function trackRun(c, u0, v0, half, onProgress, endTl) {   // endTl: stop there (clip-local seconds) instead of the clip end
   const a = assetOf(c);
   if (!a || a.kind !== 'video') throw new Error('Tracking works on video clips.');
   const vid = document.createElement('video'); vid.muted = true; vid.preload = 'auto'; vid.src = a.url;
@@ -391,7 +391,8 @@ async function trackRun(c, u0, v0, half, onProgress) {
   const P = half, SR = 24, step = 0.1, t0 = clamp(state.t - c.start, 0, c.dur), pts = [];
   let cx = u0 * TW, cy = v0 * TH, tpl = null, lost = 0, vx = 0, vy = 0;
   const grab = (img, x, y) => { const o = new Float32Array((2 * P + 1) ** 2); let k = 0; for (let j = -P; j <= P; j++) for (let i = -P; i <= P; i++) o[k++] = img[clamp(Math.round(y + j), 0, TH - 1) * TW + clamp(Math.round(x + i), 0, TW - 1)]; return o; };
-  for (let tl = t0, n = 0; tl <= c.dur + 1e-6; tl += step, n++) {
+  const stop = Math.min(c.dur, typeof endTl === 'number' ? endTl : c.dur);
+  for (let tl = t0, n = 0; tl <= stop + 1e-6; tl += step, n++) {
     await seekTo(vid, clamp(srcTime(c, c.start + tl), 0, (vid.duration || 1e9) - 0.05));
     const img = gray();
     if (!tpl) tpl = grab(img, cx, cy);

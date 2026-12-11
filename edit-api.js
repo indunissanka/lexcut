@@ -12,6 +12,15 @@
     const as = [...state.assets.values()];
     return as.find(x => x.name.toLowerCase() === q) || as.find(x => x.name.toLowerCase().includes(q));
   };
+  // a file anywhere (two levels deep) in the open media folder, by name or path
+  async function findFolderFile(dir, q, path = '', depth = 0) {
+    for await (const [n, h] of dir.entries()) {
+      if (n.startsWith('.')) continue;
+      if (h.kind === 'directory') { if (depth < 2) { const r = await findFolderFile(h, q, path + n + '/', depth + 1); if (r) return r; } continue; }
+      if (n.toLowerCase() === q || (path + n).toLowerCase() === q) return h;
+    }
+    return null;
+  }
   // style keys that may be written straight onto a clip (text look, animation, title styles, lower thirds)
   const STYLE_KEYS = new Set(['animIn', 'animOut', 'animDur', 'ts', 'lt', 'sub', 'accent', 'glass', 'glassTheme', 'glassRadius', 'glassBlur',
     'bold', 'bg', 'color', 'size', 'x', 'y', 'rot', 'opacity', 'fadeIn', 'fadeOut', 'text', 'fontCss', 'vol', 'look']);
@@ -72,6 +81,20 @@
       }
       case 'add_media_url':
       case 'add_audio_url': {   // {url, name, start, dur?, track?:"AI Voice", vol?, fadeIn?, fadeOut?} e.g. a generated voice line from /api/voice/jobs/ID/audio
+        if (a.path) {   // stream a big file from the drive (no copy into the browser): {"type":"add_media_url","path":"/Volumes/Lexar/x.mp4"}
+          const path = String(a.path), name = String(a.name || path.split('/').pop()).replace(/[\\/:*?"<>|]/g, '');
+          const ext = (name.split('.').pop() || '').toLowerCase(), type = EXT_MIME[ext] || 'video/mp4';
+          const head = await fetch('/api/localfile?path=' + encodeURIComponent(path), { headers: { Range: 'bytes=0-0' } });
+          if (!head.ok) throw new Error(`could not open ${path} (${head.status})`);
+          const asset = await loadAsset({ name, type }, uid(), '/api/localfile?path=' + encodeURIComponent(path));
+          asset.type = type;
+          state.assets.set(asset.id, asset); renderBin();
+          const track = Number.isInteger(a.track) ? a.track : defaultTrack(asset.kind);
+          if (!laneOk(asset.kind, track)) throw new Error(`${asset.kind} cannot go on track ${track}`);
+          const c = addMediaClips(asset, track, typeof a.start === 'number' ? Math.max(0, a.start) : laneEnd(track));   // video + linked sound
+          state.sel = c.id;
+          return;
+        }
         const url = String(a.url || '');
         if (!url.startsWith('/') || url.startsWith('//')) throw new Error('url must be a path on this editor server (starting with /)');
         const r = await fetch(url);
@@ -96,9 +119,7 @@
         return;
       }
       case 'add_caption': {   // {text, start, dur, layer?:"Translation: Sinhala", props?} a caption on a named text layer (created if missing)
-        const name = String(a.layer || TRACKS[defaultTrack('text')].name).slice(0, 40);
-        let track = TRACKS.findIndex(t => t.kind === 'text' && t.name === name);
-        if (track < 0) { addLayer('text'); track = TRACKS.length - 1; TRACKS[track].name = name; buildLabels(); }
+        const track = captionLayer(a.layer), name = TRACKS[track].name;
         const start = Math.max(0, num(a.start, 'start')), dur = Math.max(0.2, num(a.dur, 'dur'));
         const c = { ...newTextClip(String(a.text ?? ''), start, dur), track };
         if (/[\u0D80-\u0DFF]/.test(c.text)) c.font = FONTS.find(f => f[0] === 'Sinhala')[1];   // Sinhala script needs a Sinhala font
@@ -108,6 +129,40 @@
         state.sel = c.id;
         return;
       }
+      case 'remove_layer': {   // {layer: "Caption test" | track index, confirmClips?: true} removes a layer and the clips on it (undo brings both back)
+        const want = a.layer;
+        const live = LANE_ORDER.filter(i => TRACKS[i]);
+        const i = Number.isInteger(want) ? (live.includes(want) ? want : -1)
+          : live.find(k => TRACKS[k].name.toLowerCase() === String(want ?? '').toLowerCase()) ?? -1;
+        if (i < 0) throw new Error(`no layer "${want}" (layers: ${live.map(k => `${k}=${TRACKS[k].name}`).join(', ')})`);
+        if (live.filter(k => TRACKS[k].kind === TRACKS[i].kind).length < 2) throw new Error(`"${TRACKS[i].name}" is the last ${TRACKS[i].kind} layer and cannot be removed`);
+        const n = state.clips.filter(c => c.track === i).length;
+        if (n && a.confirmClips !== true) throw new Error(`"${TRACKS[i].name}" has ${n} clip(s); pass "confirmClips":true to remove the layer with its clips`);
+        removeLayer(i); buildLabels();
+        return;
+      }
+      case 'import_captions': {   // {url? | file?, layer?, offset?, props?} a subtitle/transcript file (SRT, VTT, TXT, Whisper JSON, TSV) onto a text layer
+        let text, name;
+        if (a.url) {
+          const url = String(a.url);
+          if (!url.startsWith('/') || url.startsWith('//')) throw new Error('url must be a path on this editor server (starting with /)');
+          const r = await fetch(url);
+          if (!r.ok) throw new Error(`could not load ${url} (${r.status})`);
+          text = await r.text(); name = url.split('?')[0].split('/').pop();
+        } else if (a.file) {
+          if (!folderHandle) throw new Error('no media folder is open: pass url (a path on this server, e.g. /media/story.srt) instead');
+          const h = await findFolderFile(folderHandle, String(a.file).toLowerCase());
+          if (!h) throw new Error(`no file named "${a.file}" in the media folder`);
+          const f = await h.getFile(); text = await f.text(); name = f.name;
+        } else throw new Error('import_captions needs url or file');
+        const caps = parseCaptionFile(text, name, Math.max(1, timelineEnd() - (typeof a.offset === 'number' ? a.offset : 0)));
+        if (!caps.length) throw new Error(`no captions found in ${name}`);
+        for (const k of Object.keys(a.props || {})) if (!STYLE_KEYS.has(k)) throw new Error(`unknown style property "${k}"`);
+        const r = placeCaptions(caps, { layer: a.layer, offset: typeof a.offset === 'number' ? a.offset : 0, props: a.props });
+        if (!r.added) throw new Error(`all ${caps.length} captions from ${name} overlap existing captions on "${TRACKS[r.track].name}"`);
+        if (r.skipped) toast(`${r.skipped} of ${caps.length} captions from ${name} were skipped because they overlap existing captions`);
+        return;
+      }
       case 'track_label': {   // {clip, at, u, v, text, sub?, start?, dur?, box?, dx?, dy?, size?, accent?, dot?} name tag that follows a tracked object
         const c = findClip(a.clip), TR = window.FX_TRACK, T = window.TITLE_API;
         if (!TR) throw new Error('motion tracking is not loaded');
@@ -115,7 +170,7 @@
         if (at < c.start || at >= c.start + c.dur) throw new Error(`"at" must be inside clip ${c.id} (${c.start}..${c.start + c.dur}s)`);
         const start = Math.max(at, typeof a.start === 'number' ? a.start : at), dur = Math.min(typeof a.dur === 'number' ? a.dur : 3, c.start + c.dur - start);
         state.t = at;
-        const r = await TR.trackRun(c, u, v, Math.round(typeof a.box === 'number' ? a.box : 14), () => {});
+        const r = await TR.trackRun(c, u, v, Math.round(typeof a.box === 'number' ? a.box : 14), () => {}, start + dur - c.start + 0.2);   // only as far as the label shows
         const pts = r.pts.map(([tl, pu, pv]) => { const abs = c.start + tl, [X, Y] = TR.trackPoint(withKf(c, abs), pu, pv); return [abs, X / W * 100, Y / H * 100]; })
           .filter(([abs]) => abs >= start - 0.051 && abs <= start + dur + 0.051);
         if (pts.length < 2) throw new Error('tracking found too few positions');
@@ -177,8 +232,10 @@ Extra actions (pro editing):
    animIn: ${Object.keys(window.TEXT_ANIM ? window.TEXT_ANIM.ANIM_IN : {}).join(', ')}; animOut: ${Object.keys(window.TEXT_ANIM ? window.TEXT_ANIM.ANIM_OUT : {}).join(', ')}
    ts (title style): ${Object.keys(window.TITLE_API && window.TITLE_API.TS_STYLES || {}).join(', ')}; lt (lower third): ${Object.keys(window.TITLE_API && window.TITLE_API.LT_STYLES || {}).join(', ')}
 {"type":"transition","clip":ID,"kind":"fade","dur":0.6}   (on the cut before the clip; kinds: ${Object.keys(TRANSITIONS).join(', ')})
-{"type":"add_media_url","url":"/media/intro.mp4","track":2,"start":0}   (import a video/picture/audio file the editor server hosts, e.g. a rendered intro, and place it)
+{"type":"add_media_url","url":"/media/intro.mp4","track":2,"start":0}   (import a video/picture/audio file the editor server hosts, e.g. a rendered intro, and place it; or "path":"/Volumes/Lexar/.../big.mp4" to stream a large file from the Lexar drive without copying it)
 {"type":"add_caption","text":"...","start":4.4,"dur":2.5,"layer":"Translation: Sinhala","props":{"size":40,"bg":true,"y":76}}   (a caption on a named text layer, created if missing; Sinhala text gets the Sinhala font)
+{"type":"import_captions","url":"/media/story.srt","layer":"Captions","offset":0}   (or "file":"story.srt" from the open media folder: loads an SRT, VTT, Whisper JSON/TSV or plain-text transcript as timed captions on a named text layer, created if missing; a .txt with no times is spread over the timeline)
+{"type":"remove_layer","layer":"Caption test"}   (removes a layer by name or track number; if it has clips also pass "confirmClips":true. The last layer of each kind stays. Undo brings it back)
 {"type":"add_audio_url","url":"/api/voice/jobs/<job id>/audio","name":"Narration 1","start":4.4,"track":"AI Voice","vol":1,"fadeOut":0.1}   (put generated audio, e.g. an AI voice line, on a named audio layer)
 {"type":"track_label","clip":ID,"at":19.3,"u":0.35,"v":0.18,"text":"Hermannsdenkmal","sub":"Teutoburg Forest","start":19.3,"dur":2.8,"dx":4,"dy":-3}   (tracks the point u,v (0..1 of the video frame at time "at") and adds a name tag + marker dot that follow it)
 {"type":"keyframes","clip":ID,"prop":"scale","keys":[[0,1],[4,1.12]]}   (animate scale, px, py, rot, opacity, x, y, vol over the clip; t from the clip start)`;

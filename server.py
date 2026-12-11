@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from voice import api as voice_api
 from voice.config import venv_python
 import cloud
+import social
 import voicetools
 
 HERE = Path(__file__).parent
@@ -388,6 +389,58 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    LOCALFILE_ROOT = "/Volumes/Lexar/"
+    LOCALFILE_EXT = {".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4", ".webm": "video/webm",
+                     ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}
+
+    def _localfile(self, url):
+        """Stream a media file from the Lexar drive with Range support, so a big video plays and seeks
+        without being copied into the browser. Only media files under /Volumes/Lexar, only for this page."""
+        if not self._allowed():
+            return self._reply(403, {"error": "forbidden"})
+        path = os.path.realpath((parse_qs(url.query).get("path") or [""])[0])
+        ext = os.path.splitext(path)[1].lower()
+        if not path.startswith(self.LOCALFILE_ROOT) or ext not in self.LOCALFILE_EXT or os.path.basename(path).startswith("._") \
+                or not os.path.isfile(path):
+            return self._reply(404, {"error": "not found"})
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        rng = self.headers.get("Range", "")
+        if rng.startswith("bytes="):
+            a, _, b = rng[6:].split(",")[0].partition("-")
+            try:
+                if a:
+                    start, end = int(a), (min(int(b), size - 1) if b else size - 1)
+                else:
+                    start = max(0, size - int(b))
+            except ValueError:
+                pass
+            if start >= size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", self.LOCALFILE_EXT[ext])
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the player jumped elsewhere and closed this request
+
     def _allowed(self):
         # Only this page may use the subscription: reject other sites (CSRF) and DNS-rebinding hosts.
         origin = self.headers.get("Origin")
@@ -448,6 +501,21 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _social(self, method, url):
+        if not self._allowed():
+            return self._reply(403, {"error": "forbidden"})
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        def read_json():
+            if n > MAX_BODY:
+                raise ValueError("Request too large.")
+            return json.loads(self.rfile.read(n) or b"{}")
+        code, ctype, body = social.handle(method, url.path, parse_qs(url.query), read_json, self.rfile, n, PORT)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_DELETE(self):
         url = urlparse(self.path)
         if url.path.startswith("/api/voice/"):
@@ -461,6 +529,8 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path.startswith("/api/vt/"):
             return self._vt("POST", url)
+        if url.path.startswith("/api/social/"):
+            return self._social("POST", url)
         if url.path.startswith("/api/cloud/"):
             return self._cloud("POST", url)
         if url.path.startswith("/api/voice/"):
@@ -607,6 +677,8 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path.startswith("/api/vt/"):
             return self._vt("GET", url)
+        if url.path.startswith("/api/social/"):
+            return self._social("GET", url)
         if url.path.startswith("/api/cloud/"):
             return self._cloud("GET", url)
         if url.path.startswith("/api/voice/"):
@@ -620,6 +692,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 return
             return self._reply(200, cmd)
+        if url.path == "/api/localfile":
+            return self._localfile(url)
         if url.path == "/api/status":
             return self._reply(200, {"whisper": VENV_PY.exists(), "speakers": TTS_PY.exists(), "sinhala": TTS_PY.exists()})
         super().do_GET()

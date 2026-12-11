@@ -12,6 +12,7 @@ A video editor that runs in your browser on a Mac, with AI voice, subtitles and 
 - 13 transitions, including circle reveal, spin, 3D flip and whip pan
 - Picture in picture, masks (shapes, soft edge, invert), green screen key, LUT import (.cube), motion tracking
 - Export as MP4, MOV, WebM, AVI, MKV, GIF, MP3 or WAV, plus SRT/VTT captions
+- **Upload to YouTube and TikTok** from the editor, with your own accounts
 
 **Text, titles and effects**
 - Text animations (fade, slide, pop, typewriter, word by word…), animated titles and lower thirds, custom fonts
@@ -140,6 +141,20 @@ python3 server.py 8765
 
 Then open http://localhost:8765/ in Chrome. To stop it, open `Stop LexCut.app`. On Windows, use the last command under [Windows](#windows).
 
+## Upload to YouTube and TikTok
+
+Click **Upload…** in the top bar. You sign in on Google's and TikTok's own pages, so LexCut never sees your password. App secrets and sign-ins stay in `~/.opencut/social.json` (mode 600) and never reach the browser.
+
+Each person uses their own developer app (one-time setup; the steps are also shown in the app):
+
+- **YouTube:** in [Google Cloud Console](https://console.cloud.google.com/), create a project, turn on **YouTube Data API v3**, set up the consent screen as *External* and add your Google account as a test user, then create an **OAuth client ID** of type **Desktop app**. Paste its client ID and secret in LexCut.
+- **TikTok:** in [TikTok for Developers](https://developers.tiktok.com/apps), create an app with **Login Kit** (Desktop platform) and the **Content Posting API** (Direct Post on), add the scopes `user.info.basic`, `video.upload` and `video.publish`, and add the redirect URI LexCut shows (`http://localhost:8765/api/social/tiktok/callback/`). Paste the client key and secret in LexCut.
+
+Limits until each app is reviewed:
+
+- YouTube locks videos uploaded by an unreviewed Google Cloud project as **private**. Apply for the YouTube API audit to post public videos.
+- TikTok only lets an unreviewed app post to **private** TikTok accounts, and to at most 5 accounts a day. **Send to TikTok drafts** works on any account; you finish the post in the TikTok app.
+
 ## Claude connector (MCP)
 
 ```bash
@@ -162,7 +177,7 @@ The ChatGPT website and app only connect to MCP servers on a public HTTPS addres
 ## Where your data lives
 
 - Your project: in the browser (IndexedDB). Use File → Save project for a file copy.
-- Voices, generated audio and settings: `~/.opencut/`. API keys are stored there with mode 600 and are never sent to the browser.
+- Voices, generated audio, settings and YouTube/TikTok sign-ins: `~/.opencut/`. API keys are stored there with mode 600 and are never sent to the browser.
 - Downloaded models: `models/` in this folder.
 
 ## Licences

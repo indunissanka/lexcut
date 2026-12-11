@@ -264,10 +264,10 @@ function releasePlayer(a) {
 
 function kindOf(f) { return f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : f.type.startsWith('image/') ? 'image' : null; }
 
-async function loadAsset(f, id) {
+async function loadAsset(f, id, srcUrl) {   // srcUrl: stream from the editor server (/api/localfile) instead of a File
   const kind = kindOf(f);
-  const url = URL.createObjectURL(f);
-  const a = { id, name: f.name, kind, url, dur: 5, el: null, file: f };
+  const url = srcUrl || URL.createObjectURL(f);
+  const a = { id, name: f.name, kind, url, dur: 5, el: null, file: srcUrl ? null : f, srcUrl: srcUrl || null };
   if (kind === 'image') {
     a.el = new Image();
     a.el.src = url;
@@ -309,7 +309,9 @@ async function loadAsset(f, id) {
   return a;
 }
 
-async function addFiles(files) {
+async function addFiles(files, track) {
+  const caps = files.filter(isCaptionFile);
+  if (caps.length) captionImportDialog(caps, track);
   for (const f of files) {
     if (!kindOf(f)) continue;
     try { const a = await loadAsset(f, uid()); state.assets.set(a.id, a); }
@@ -524,36 +526,153 @@ function duplicateSel() {
   afterEdit();
 }
 
-// ---------- captions (SRT / VTT) ----------
+// ---------- captions and transcripts (SRT, VTT, TXT, Whisper JSON, TSV) ----------
+const CAPTION_EXT = ['srt', 'vtt', 'txt', 'json', 'tsv'];
+const isCaptionFile = f => CAPTION_EXT.includes((f.name.split('.').pop() || '').toLowerCase()) && !/\.opencut\.json$/i.test(f.name);
 function parseTime(s) {
-  const m = s.match(/(?:(\d+):)?(\d+):(\d+)[,.](\d+)/);
-  return m ? (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4].padEnd(3, '0').slice(0, 3)) / 1000 : NaN;
+  const m = String(s).match(/(?:(\d+):)?(\d+):(\d+)(?:[,.](\d+))?/);
+  return m ? (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+(m[4] || '0').padEnd(3, '0').slice(0, 3)) / 1000 : NaN;
 }
-// Returns how many captions were added. offset (s) shifts them, e.g. to the start of the matching clip.
-function importCaptions(text, offset = 0) {
+const cleanCap = t => String(t ?? '').replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '').trim();
+// Seconds from a number that might be milliseconds (Whisper TSV) or seconds.
+const capSecs = (v, ms) => { const n = +v; return ms ? n / 1000 : n; };
+// Lines with no timing: spread them over `span` seconds by word count (about 2.6 words a second if no span).
+function spreadLines(lines, span) {
+  const words = lines.map(l => Math.max(1, l.split(/\s+/).length)), total = words.reduce((a, b) => a + b, 0);
+  const k = span > 1 ? span / total : 1 / 2.6;
+  let t = 0;
+  return lines.map((body, i) => { const d = Math.max(0.8, words[i] * k), o = { start: t, end: t + d, body }; t += d; return o; });
+}
+// Returns [{start, end, body}] from the text of a subtitle or transcript file.
+function parseCaptionFile(text, name = '', span = 0) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  text = String(text).replace(/^﻿/, '').replace(/\r/g, '');
+  const ok = o => isFinite(o.start) && isFinite(o.end) && o.end > o.start && o.body;
+  // Whisper / faster-whisper / transformers JSON
+  if (ext === 'json' || /^\s*[[{]/.test(text)) {
+    let d; try { d = JSON.parse(text); } catch { d = null; }
+    if (d) {
+      const segs = Array.isArray(d) ? d : d.segments || d.chunks || d.captions || d.results || [];
+      return segs.map(g => {
+        const ts = Array.isArray(g.timestamp) ? g.timestamp : null;
+        const start = ts ? +ts[0] : typeof g.start === 'string' ? parseTime(g.start) : +g.start;
+        let end = ts ? +ts[1] : typeof g.end === 'string' ? parseTime(g.end) : +g.end;
+        if (!isFinite(end) && isFinite(+g.dur)) end = start + +g.dur;
+        return { start, end, body: cleanCap(g.text ?? g.body) };
+      }).filter(ok);
+    }
+  }
+  // TSV: start <tab> end <tab> text (Whisper writes milliseconds, with a header row)
+  if (ext === 'tsv' || /^start\tend\t/i.test(text)) {
+    const rows = text.split('\n').map(l => l.split('\t')).filter(r => r.length >= 3 && !isNaN(parseFloat(r[0])));
+    const ms = rows.length && rows.every(r => !/[.:]/.test(r[0]));
+    return rows.map(r => ({ start: /:/.test(r[0]) ? parseTime(r[0]) : capSecs(r[0], ms), end: /:/.test(r[1]) ? parseTime(r[1]) : capSecs(r[1], ms), body: cleanCap(r.slice(2).join(' ')) })).filter(ok);
+  }
+  // SRT / VTT blocks
   const out = [];
-  for (const block of text.replace(/\r/g, '').split(/\n\s*\n/)) {
+  for (const block of text.split(/\n\s*\n/)) {
     const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
     const i = lines.findIndex(l => l.includes('-->'));
-    if (i < 0) continue;
+    if (i < 0 || lines.length <= i + 1 || lines.slice(i + 1).some(l => l.includes('-->'))) continue;   // several timings in one block = a line-per-caption transcript
     const [a, b] = lines[i].split('-->');
-    const start = parseTime(a) + offset, end = parseTime(b) + offset;
-    const body = lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '');
-    if (isNaN(start) || isNaN(end) || end <= start || start < 0 || !body) continue;
-    out.push({ start, end, body });
+    const o = { start: parseTime(a), end: parseTime(b), body: cleanCap(lines.slice(i + 1).join('\n')) };
+    if (ok(o)) out.push(o);
   }
-  if (!out.length) return 0;
-  pushHistory();
-  let added = 0;
-  for (const o of out) {
-    if (!fits({ id: -1 }, o.start, o.end - o.start, 0)) continue;
-    const c = newTextClip(o.body, o.start, o.end - o.start);
+  if (out.length) return out;
+  // Timed transcript lines: "[00:01.000 --> 00:03.500] text" (Whisper) or "[00:12] text" / "00:12 text" / "0:01:05 Speaker: text"
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const T = '(\\d+:\\d+(?::\\d+)?(?:[.,]\\d+)?)';
+  const both = new RegExp(`^\\[?${T}\\s*-->\\s*${T}\\]?\\s*(.*)$`), one = new RegExp(`^[\\[(]?${T}[\\])]?\\s*[-–:]?\\s+(.+)$`);
+  const timed = [];
+  for (const l of lines) {
+    let m = l.match(both);
+    if (m) { timed.push({ start: parseTime(m[1]), end: parseTime(m[2]), body: cleanCap(m[3]) }); continue; }
+    m = l.match(one);
+    if (m) timed.push({ start: parseTime(m[1]), end: NaN, body: cleanCap(m[2]) });
+    else if (timed.length) timed[timed.length - 1].body += ' ' + cleanCap(l);   // a wrapped line continues the last caption
+  }
+  if (timed.length >= Math.max(1, lines.length / 3)) {
+    timed.forEach((o, i) => { if (!isFinite(o.end)) { const nx = timed[i + 1]; o.end = nx ? nx.start : o.start + Math.max(1.5, o.body.split(/\s+/).length / 2.6); } });
+    return timed.filter(ok);
+  }
+  // Plain text with no timing at all: one caption per sentence, spread over the timeline
+  const parts = text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?។။।])\s+(?=\S)/).map(cleanCap).filter(Boolean);
+  const caps = [];
+  for (const p of parts) {   // long sentences: split near 12 words so a caption fits on screen
+    const w = p.split(' ');
+    for (let i = 0; i < w.length; i += 12) caps.push(w.slice(i, i + 12).join(' '));
+  }
+  return caps.length ? spreadLines(caps, span) : [];
+}
+// The text layer called `name`, created if missing (returns its track index).
+function captionLayer(name) {
+  name = String(name || '').trim().slice(0, 40) || TRACKS[defaultTrack('text')].name;
+  let track = TRACKS.findIndex((t, k) => t.kind === 'text' && t.name === name && LANE_ORDER.includes(k));   // removed layers stay in TRACKS but not in LANE_ORDER
+  if (track < 0) { addLayer('text'); track = TRACKS.length - 1; TRACKS[track].name = name; buildLabels(); }
+  return track;
+}
+// Put parsed captions on a text layer. opts: {layer, track, offset, props}. Returns {added, skipped, track}.
+function placeCaptions(caps, opts = {}) {
+  const track = Number.isInteger(opts.track) && TRACKS[opts.track] && TRACKS[opts.track].kind === 'text' && LANE_ORDER.includes(opts.track) ? opts.track : captionLayer(opts.layer);
+  const off = +opts.offset || 0;
+  let added = 0, skipped = 0;
+  for (const o of caps) {
+    const start = Math.max(0, o.start + off), dur = o.end - o.start;
+    if (dur < 0.05 || o.end + off <= 0 || !fits({ id: -1 }, start, dur, track)) { skipped++; continue; }
+    const c = { ...newTextClip(o.body, start, dur), track };
     c.size = Math.round(H / 20); c.bg = true; c.y = 88;
-    state.clips.push(c);
-    added++;
+    if (/[඀-෿]/.test(c.text)) c.font = FONTS.find(f => f[0] === 'Sinhala')[1];   // Sinhala script needs a Sinhala font
+    for (const [k, v] of Object.entries(opts.props || {})) { if (k === 'fontCss') c.font = String(v); else c[k] = v; }
+    state.clips.push(c); added++;
   }
+  return { added, skipped, track };
+}
+// Old entry point (still used by older callers): SRT/VTT text onto the default text layer.
+function importCaptions(text, name = 'captions.srt', opts = {}) {
+  const caps = parseCaptionFile(text, name, Math.max(1, timelineEnd() - (+opts.offset || 0)));
+  if (!caps.length) { alert('No captions found in that file.'); return null; }
+  pushHistory();
+  const r = placeCaptions(caps, opts);
   afterEdit();
-  return added;
+  toast(`${r.added} caption${r.added === 1 ? '' : 's'} added to "${TRACKS[r.track].name}"` + (r.skipped ? ` (${r.skipped} skipped: overlap)` : ''));
+  return r;
+}
+const timelineEnd = () => state.clips.reduce((m, c) => Math.max(m, c.start + c.dur), 0);
+
+// Dialog: pick the text layer (or a new one) for one or more caption files.
+function captionImportDialog(files, track) {
+  let dlg = $('#ci-dialog');
+  if (!dlg) {
+    dlg = mk('dialog'); dlg.id = 'ci-dialog';
+    dlg.innerHTML = `<form method="dialog"><h3>Import captions</h3><p id="ci-files" class="muted"></p>
+      <label>Layer <select id="ci-layer"></select></label>
+      <label id="ci-new-row">New layer name <input id="ci-new" placeholder="e.g. Translation: Sinhala"></label>
+      <label>Shift by (seconds) <input id="ci-offset" type="number" step="0.1" value="0"></label>
+      <p class="muted">SRT, VTT, Whisper JSON and TSV keep their timing. A plain .txt with no times is spread over the timeline.</p>
+      <div class="row"><button type="button" id="ci-cancel">Cancel</button><button type="button" id="ci-go" class="primary">Import</button></div></form>`;
+    document.body.append(dlg);
+    $('#ci-layer').onchange = () => { $('#ci-new-row').hidden = $('#ci-layer').value !== 'new'; };
+    $('#ci-cancel').onclick = () => dlg.close();
+  }
+  const layers = LANE_ORDER.map(i => ({ t: TRACKS[i], i })).filter(r => r.t.kind === 'text');
+  const pick = Number.isInteger(track) && TRACKS[track]?.kind === 'text' && LANE_ORDER.includes(track) ? track : defaultTrack('text');
+  $('#ci-layer').innerHTML = layers.map(r => `<option value="${r.i}"${r.i === pick ? ' selected' : ''}>${r.t.name.replace(/[<&"]/g, ch => ({ '<': '&lt;', '&': '&amp;', '"': '&quot;' })[ch])}</option>`).join('') + '<option value="new">New layer…</option>';
+  $('#ci-new').value = ''; $('#ci-offset').value = 0;
+  $('#ci-new-row').hidden = true;
+  $('#ci-files').textContent = files.map(f => f.name).join(', ');
+  $('#ci-go').onclick = async () => {
+    const v = $('#ci-layer').value, offset = +$('#ci-offset').value || 0;
+    const opts = v === 'new' ? { layer: $('#ci-new').value || `Captions ${TRACKS.filter(t => t.kind === 'text').length + 1}`, offset } : { track: +v, offset };
+    dlg.close();
+    // a file named like a clip on the timeline (clip.mp4 + clip.srt) lands where that clip is, shifted by the typed seconds
+    const stem = n => n.replace(/\.[^.]*$/, '').toLowerCase();
+    for (const f of files) {
+      const clip = state.clips.find(c => c.assetId != null && state.assets.get(c.assetId) && stem(state.assets.get(c.assetId).name) === stem(f.name));
+      const r = importCaptions(await f.text(), f.name, { ...opts, offset: offset + (clip ? clip.start - clip.in : 0) });
+      if (r && v === 'new') { delete opts.layer; opts.track = r.track; }
+    }
+  };
+  dlg.showModal();
 }
 
 // ---------- rendering the preview ----------
@@ -1008,6 +1127,8 @@ function drawText(c) {
 }
 
 function draw() {
+  // at the very end no clip is active: while exporting keep the last picture, or the file ends on black
+  if (exporting && state.t > 0 && state.t >= totalDur()) return;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
   boxes.clear();
@@ -1420,7 +1541,7 @@ function updateTime() {
 
 // ---------- timeline ----------
 function niceStep(minSec) {
-  return [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find(s => s >= minSec) || 600;
+  return [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find(s => s >= minSec) || 7200;
 }
 
 function timeFromX(clientX) {
@@ -1465,6 +1586,11 @@ function renderTimeline() {
     lane.addEventListener('drop', e => {
       e.preventDefault();
       lane.classList.remove('over');
+      if (e.dataTransfer.files.length) {   // files dragged in from Finder: caption files go onto this layer if it is a text layer
+        const fs = [...e.dataTransfer.files];
+        addFiles(fs, TRACKS[ti].kind === 'text' ? ti : undefined);
+        return;
+      }
       const a = state.assets.get(Number(e.dataTransfer.getData('text/plain')));
       if (!a || !laneOk(a.kind, ti)) return;
       pushHistory();
@@ -1973,16 +2099,20 @@ function beginLaneDrag(e, i) {
 }
 
 // Remove a whole layer (and the clips on it) after the user confirms in a popup. Undo brings it back.
+// Remove layer i and its clips (it stays in TRACKS, hidden from LANE_ORDER, so undo can bring it back). No history push.
+function removeLayer(i) {
+  state.clips = state.clips.filter(c => c.track !== i);
+  LANE_ORDER.splice(LANE_ORDER.indexOf(i), 1);
+  for (const k of Object.keys(activeTrack)) if (activeTrack[k] === i) delete activeTrack[k];
+  state.multi = [];
+}
 function askRemoveLayer(i) {
   const n = state.clips.filter(c => c.track === i).length;
   $('#rm-msg').textContent = `Remove "${TRACKS[i].name}"? ${n ? `${n} clip${n === 1 ? '' : 's'} on it will be deleted.` : 'It has no clips.'} You can undo this with Cmd+Z.`;
   $('#rm-yes').onclick = () => {
     $('#rm-dialog').close();
     pushHistory();
-    state.clips = state.clips.filter(c => c.track !== i);
-    LANE_ORDER.splice(LANE_ORDER.indexOf(i), 1);
-    for (const k of Object.keys(activeTrack)) if (activeTrack[k] === i) delete activeTrack[k];
-    state.multi = [];
+    removeLayer(i);
     buildLabels();
     afterEdit();
   };
@@ -2023,15 +2153,12 @@ $('#ex-preset').onchange = () => {
 for (const id of ['#ex-w', '#ex-h', '#ex-fps']) $(id).oninput = () => { if ($('#ex-preset').value && $('#ex-preset').value !== 'custom') $('#ex-preset').value = 'custom'; };
 const exFmt = () => $('#ex-fmt').value;
 $('#ex-fmt').onchange = () => { if ($('#ex-preset').value !== 'custom') $('#ex-preset').value = $('#ex-preset').value && 'custom'; $('#ex-note').textContent = EXPORT_NOTES[exFmt()] || ''; };
-async function exportVideo() {
-  const fmt = exFmt();
-  const end = totalDur();
-  if (fmt === 'srt' || fmt === 'vtt') { $('#ex-dialog').close(); $('#btn-srt-out').click(); return; }
-  if (!end) { alert('Nothing on the timeline.'); return; }
-  $('#ex-dialog').close();
-  const btn = $('#btn-export');
+// Plays the timeline once while recording it, then converts it with ffmpeg. Returns { blob, ext }.
+// Also used by the YouTube / TikTok upload (social.js).
+async function renderVideo({ fmt, w = 0, h = 0, fps = 0, v360 = false, status = () => {} }) {
+  if (!totalDur()) throw new Error('Nothing on the timeline.');
+  if (exporting) throw new Error('An export is already running.');
   pause();
-  btn.disabled = true;
   exporting = true;
   seek(0);
   for (let i = 0; i < 200 && waitingMedia().length; i++) await new Promise(r => setTimeout(r, 50));   // the recording begins with what is on the canvas now
@@ -2044,8 +2171,8 @@ async function exportVideo() {
   const chunks = [];
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   const done = new Promise(res => { rec.onstop = res; });
-  btn.textContent = 'Exporting… keep this tab open';
   try {
+    status('Exporting… keep this tab open');
     exportRec = rec;
     rec.start(250);
     await new Promise(r => setTimeout(r, 200));
@@ -2056,8 +2183,8 @@ async function exportVideo() {
     let blob = new Blob(chunks, { type: 'video/webm' });
     let ext = 'webm';
     if (fmt !== 'webm') {
-      btn.textContent = 'Converting…';
-      const r = await fetch(`/api/export?fmt=${fmt}&w=${+$('#ex-w').value || 0}&h=${+$('#ex-h').value || 0}&fps=${+$('#ex-fps').value || 0}&v360=${$('#ex-360').checked ? 1 : 0}`, { method: 'POST', body: blob });
+      status('Converting…');
+      const r = await fetch(`/api/export?fmt=${fmt}&w=${+w || 0}&h=${+h || 0}&fps=${+fps || 0}&v360=${v360 ? 1 : 0}`, { method: 'POST', body: blob });
       if (!r.ok) {
         let msg = 'Conversion failed.';
         try { msg = (await r.json()).error || msg; } catch {}
@@ -2066,6 +2193,22 @@ async function exportVideo() {
       blob = await r.blob();
       ext = { 'mp4-h264': 'mp4', 'mp4-h265': 'mp4' }[fmt] || fmt;
     }
+    return { blob, ext };
+  } finally {
+    exporting = false;
+    exportRec = null;
+    draw();
+  }
+}
+async function exportVideo() {
+  const fmt = exFmt();
+  if (fmt === 'srt' || fmt === 'vtt') { $('#ex-dialog').close(); $('#btn-srt-out').click(); return; }
+  if (!totalDur()) { alert('Nothing on the timeline.'); return; }
+  $('#ex-dialog').close();
+  const btn = $('#btn-export');
+  btn.disabled = true;
+  try {
+    const { blob, ext } = await renderVideo({ fmt, w: $('#ex-w').value, h: $('#ex-h').value, fps: $('#ex-fps').value, v360: $('#ex-360').checked, status: t => { btn.textContent = t; } });
     const a = mk('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'opencut-export.' + ext;
@@ -2073,9 +2216,6 @@ async function exportVideo() {
   } catch (e) {
     alert('Export failed: ' + e.message);
   } finally {
-    exporting = false;
-    exportRec = null;
-    draw();
     btn.disabled = false;
     btn.textContent = 'Export…';
   }
@@ -2127,18 +2267,7 @@ function loadProject(text) {
 $('#btn-import').onclick = () => $('#file-media').click();
 $('#file-media').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
 $('#btn-srt').onclick = () => $('#file-srt').click();
-// Several files at once: a file named like a clip on the timeline (clip.mp4 + clip.srt) lands where that clip is, others at 0.
-$('#file-srt').onchange = async e => {
-  const files = [...e.target.files]; e.target.value = '';
-  const stem = n => n.replace(/\.[^.]*$/, '').toLowerCase();
-  const report = [];
-  for (const f of files) {
-    const clip = state.clips.find(c => c.assetId != null && state.assets.get(c.assetId) && stem(state.assets.get(c.assetId).name) === stem(f.name));
-    const n = importCaptions(await f.text(), clip ? clip.start - clip.in : 0);
-    report.push(`${f.name}: ${n ? `${n} captions${clip ? ' at the clip' : ''}` : 'nothing added (no captions, or the spot was taken)'}`);
-  }
-  if (files.length && (files.length > 1 || report[0].includes('nothing'))) alert(report.join('\n'));
-};
+$('#file-srt').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) captionImportDialog(fs); };
 $('#btn-load').onclick = () => $('#file-proj').click();
 $('#file-proj').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadProject(await f.text()); };
 $('#btn-save').onclick = saveProject;
@@ -2173,7 +2302,12 @@ $('#aspect').onchange = e => {
   }
   setAspect(w, h);
 };
-$('#zoom').oninput = e => { state.pps = +e.target.value; renderTimeline(); };
+// Zoom slider is logarithmic: 0..1000 maps to ZMIN..ZMAX pixels per second, so long videos fit on screen.
+const ZMIN = 0.2, ZMAX = 300;
+const ppsToSlider = p => Math.round(1000 * Math.log(Math.max(ZMIN, Math.min(ZMAX, p)) / ZMIN) / Math.log(ZMAX / ZMIN));
+const sliderToPps = v => ZMIN * Math.pow(ZMAX / ZMIN, v / 1000);
+$('#zoom').value = ppsToSlider(state.pps);
+$('#zoom').oninput = e => { state.pps = sliderToPps(+e.target.value); renderTimeline(); };
 
 const bin = $('#bin');
 bin.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); bin.classList.add('drop'); } });
@@ -2202,8 +2336,8 @@ addEventListener('keydown', e => {
   else if (e.key === 's' || e.key === 'S') (e.shiftKey ? splitAll() : splitAtPlayhead());
   else if (e.key === 'd' || e.key === 'D') duplicateSel();
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.shiftKey ? rippleDelete() : deleteSel(); }
-  else if (e.key === 'q' || e.key === 'Q') trimStartToPlayhead();
-  else if (e.key === 'w' || e.key === 'W') trimEndToPlayhead();
+  else if (e.key === 'q' || e.key === 'Q') (e.shiftKey ? deleteBeforePlayhead() : trimStartToPlayhead());
+  else if (e.key === 'w' || e.key === 'W') (e.shiftKey ? deleteAfterPlayhead() : trimEndToPlayhead());
   else if (e.key === 'ArrowLeft') seek(state.t - 1 / FPS);
   else if (e.key === 'ArrowRight') seek(state.t + 1 / FPS);
   else if (e.key === 'Home') seek(0);
@@ -3025,7 +3159,7 @@ async function autosave() {
     if (rev !== myRev) return markStale();
     for (const a of state.assets.values()) {   // one file that cannot be stored must not stop the project itself from saving
       if (storedMedia.has(a.id)) continue;
-      try { await idb('media', 'readwrite', st => st.put({ file: a.file, name: a.name, type: a.file.type }, a.id)); storedMedia.add(a.id); mediaWarned.delete(a.id); }
+      try { await idb('media', 'readwrite', st => st.put(a.srcUrl ? { url: a.srcUrl, name: a.name, type: a.type || '' } : { file: a.file, name: a.name, type: a.file.type }, a.id)); storedMedia.add(a.id); mediaWarned.delete(a.id); }
       catch (e) {
         console.warn('LexCut could not store media', a.name, e);
         if (!mediaWarned.has(a.id)) { mediaWarned.add(a.id); toast(`Could not save "${a.name}" in the browser (${e.name || 'error'}). The project is saved, but this file will be missing after a reload. Use File → Save project to keep a copy.`); }
@@ -3052,7 +3186,7 @@ async function restoreProject() {
     for (const id of d.assets || []) {
       const m = await idb('media', 'readonly', st => st.get(id));
       if (!m) continue;
-      try { const a = await loadAsset(new File([m.file], m.name, { type: m.type }), id); state.assets.set(id, a); storedMedia.add(id); }
+      try { const a = m.url ? await loadAsset({ name: m.name, type: m.type }, id, m.url) : await loadAsset(new File([m.file], m.name, { type: m.type }), id); if (m.url) a.type = m.type; state.assets.set(id, a); storedMedia.add(id); }
       catch (e) { console.warn('could not restore', m.name, e); }
     }
     if (Array.isArray(d.tracks) && d.tracks.length >= 4) {
@@ -3069,7 +3203,7 @@ async function restoreProject() {
     nextId = Math.max(nextId, d.nextId || 1, ...state.clips.map(c => c.id + 1), ...state.assets.keys());
     if (d.aspect) $('#aspect').value = d.aspect;
     setAspect(d.w || 1280, d.h || 720);
-    if (d.pps) { state.pps = d.pps; $('#zoom').value = d.pps; }
+    if (d.pps) { state.pps = d.pps; $('#zoom').value = ppsToSlider(d.pps); }
     state.sel = null;
     buildLabels(); renderBin(); afterEdit();
     seek(Math.min(d.t || 0, totalDur()));
@@ -3365,6 +3499,40 @@ function splitAll() {   // cut every layer at the playhead
   }
   afterEdit();
 }
+// Remove a whole part of the video at once, on every layer (video, sound, subtitles, voice).
+function deleteAfterPlayhead() {
+  const t = state.t;
+  if (!state.clips.some(o => o.start + o.dur > t + 0.05)) return toast('Nothing after the playhead');
+  pushHistory();
+  const done = new Set();
+  for (const o of [...state.clips]) {
+    if (done.has(o.id)) continue;
+    for (const x of [o, ...partners(o)]) done.add(x.id);
+    if (t > o.start + 0.05 && t < o.start + o.dur - 0.05) splitClip(o, t);
+  }
+  state.clips = state.clips.filter(o => o.start < t - 0.05);
+  state.markers = state.markers.filter(m => m <= t);
+  state.sel = null; state.multi = [];
+  afterEdit();
+  toast('Deleted everything after the playhead on every layer. Cmd+Z brings it back.');
+}
+function deleteBeforePlayhead() {
+  const t = state.t;
+  if (t < 0.05 || !state.clips.some(o => o.start < t - 0.05)) return toast('Nothing before the playhead');
+  pushHistory();
+  rippleCutRange(0, t, new Set());
+  state.markers = state.markers.filter(m => m >= t).map(m => +(m - t).toFixed(3));
+  state.sel = null; state.multi = [];
+  seek(0);
+  afterEdit();
+  toast('Deleted everything before the playhead on every layer and moved the rest to the start. Cmd+Z brings it back.');
+}
+function selectAfterPlayhead() {   // select every clip from the playhead on, on every layer; then Delete removes them
+  const cs = state.clips.filter(o => o.start >= state.t - 0.05);
+  if (!cs.length) return toast('Nothing starts after the playhead');
+  selectClips(cs);
+  toast(`Selected ${cs.length} clip${cs.length === 1 ? '' : 's'} after the playhead. Press Delete to remove them.`);
+}
 let clipboard = [];
 function copyClips() {
   const base = multiClips().length ? multiClips() : [selClip()].filter(Boolean);
@@ -3492,10 +3660,13 @@ function jumpCut(dir) {
   if (m == null) return toast(dir > 0 ? 'No cut after the playhead' : 'No cut before the playhead');
   seek(m);
 }
-function setZoom(v) { state.pps = Math.max(10, Math.min(300, v)); $('#zoom').value = state.pps; renderTimeline(); }
+function setZoom(v) { state.pps = Math.max(ZMIN, Math.min(ZMAX, v)); $('#zoom').value = ppsToSlider(state.pps); renderTimeline(); }
 
 $('#tl-snap').onclick = toggleSnap;
 $('#tl-splitall').onclick = splitAll;
+$('#tl-delafter').onclick = deleteAfterPlayhead;
+$('#tl-delbefore').onclick = deleteBeforePlayhead;
+$('#tl-selafter').onclick = selectAfterPlayhead;
 $('#tl-copy').onclick = copyClips;
 $('#tl-paste').onclick = pasteClips;
 $('#tl-freeze').onclick = () => freezeFrame().catch(e => toast('Freeze frame failed: ' + e.message));

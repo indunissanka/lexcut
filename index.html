@@ -18,7 +18,7 @@
         <button id="btn-new" title="Start a new empty project">New project</button>
         <button id="btn-import">Import media…</button>
         <button id="btn-folder" title="Pick a folder of media files. Claude can add them to the timeline for you">Media folder…</button>
-        <button id="btn-srt">Import captions (SRT/VTT, several files)…</button>
+        <button id="btn-srt" title="SRT, VTT, plain text, Whisper JSON or TSV. You can also drop these files on the media bin or a text layer">Import captions / transcript…</button>
         <button id="btn-srt-out" title="Download the captions on a text layer (including translated layers) as SRT or VTT">Export captions (SRT/VTT)…</button>
         <hr>
         <button id="btn-save">Save project</button>
@@ -86,9 +86,10 @@
   <span class="spacer"></span>
   <button id="btn-undo" title="Ctrl+Z">Undo</button>
   <button id="btn-redo" title="Ctrl+Shift+Z">Redo</button>
+  <button id="btn-upload" title="Upload to YouTube or TikTok">Upload…</button>
   <button id="btn-export" class="primary">Export…</button>
   <input id="file-media" type="file" accept="video/*,audio/*,image/*" multiple hidden>
-  <input id="file-srt" type="file" accept=".srt,.vtt,text/vtt" multiple hidden>
+  <input id="file-srt" type="file" accept=".srt,.vtt,.txt,.json,.tsv,text/vtt,text/plain" multiple hidden>
   <input id="file-proj" type="file" accept=".json,application/json" hidden>
 </header>
 
@@ -127,6 +128,9 @@
         <div class="menu-panel up">
           <button id="tl-snap">Snapping <kbd>N</kbd></button>
           <button id="tl-splitall" title="Cut every layer at the playhead">Split all layers at playhead <kbd>Shift S</kbd></button>
+          <button id="tl-delafter" title="Delete the video, sound, subtitles and voice after the playhead, on every layer">Delete everything after playhead <kbd>Shift W</kbd></button>
+          <button id="tl-delbefore" title="Delete the video, sound, subtitles and voice before the playhead, on every layer, and move the rest to the start">Delete everything before playhead <kbd>Shift Q</kbd></button>
+          <button id="tl-selafter" title="Select every clip that starts after the playhead, on every layer">Select everything after playhead</button>
           <hr>
           <button id="tl-copy">Copy clip <kbd>Ctrl/⌘ C</kbd></button>
           <button id="tl-paste">Paste at playhead <kbd>Ctrl/⌘ V</kbd></button>
@@ -162,7 +166,7 @@
       </div>
       <span id="time">00:00.00 / 00:00.00</span>
       <span class="spacer"></span>
-      <label>Zoom <input id="zoom" type="range" min="10" max="300" value="80"></label>
+      <label>Zoom <input id="zoom" type="range" min="0" max="1000" value="871" title="Timeline zoom (drag left to see the whole video; File-style menu: Zoom to fit)"></label>
     </div>
   </section>
 
@@ -400,5 +404,6 @@
 <script src="voicetools.js"></script>
 <script src="inspector-grid.js"></script>
 <script src="edit-api.js"></script>
+<script src="social.js"></script>
 </body>
 </html>
