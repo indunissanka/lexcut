@@ -1293,6 +1293,24 @@ function nudgeSel(dx, dy) {
 
 // ---------- playback ----------
 let playClock = 0, playT0 = 0;
+// A video needs a moment before it has a picture (when playback starts, and after the jump at a cut). An export would record that as
+// black, so while exporting the clock, the other players and the recorder all wait until the picture is there.
+let waitSince = 0, waitGaveUp = false, exportRec = null;
+function waitingMedia() {   // players at the playhead that have no picture yet (or are still jumping)
+  const out = [];
+  for (const c of state.clips) {
+    if (c.text != null || !active(c, state.t)) continue;
+    const a = assetOf(c), el = a && a.kind === 'video' && (c.audioOnly ? a.aEl : a.el);
+    if (!el || el.error || (!c.audioOnly && trackState[c.track].hidden)) continue;
+    if (el.seeking || (!c.audioOnly && (el.readyState < 2 || el.__starting))) out.push(el);
+  }
+  return out;
+}
+function startPlayer(el) {
+  if (el.__held) { el.__held = false; el.play().catch(() => {}); return; }   // paused only for a moment: it is warm
+  el.__starting = true;
+  el.play().catch(() => {}).finally(() => { el.__starting = false; });
+}
 
 function syncMedia() {
   for (const a of state.assets.values()) {
@@ -1316,8 +1334,9 @@ function syncMedia() {
       el.__track = c.track;
       audioApply(el, c, audible ? (kfAt(c, 'vol', state.t) ?? c.vol ?? 1) * fadeFactor(c, state.t) * transVol(c, state.t) * (ts.vol ?? 1) : 0, ts.pan || 0);
       if (state.playing) {
-        if (Math.abs(el.currentTime - target) > 0.3) el.currentTime = target;
-        if (el.paused) el.play().catch(() => {});
+        if (exporting && el.ended && target > el.duration - 0.35) continue;   // finished a moment early: keep its last picture (play() would restart it)
+        if (!(exporting && el.seeking) && Math.abs(el.currentTime - target) > 0.3) el.currentTime = target;   // a new jump would cancel the one under way
+        if (el.paused) startPlayer(el);
       } else {
         if (!el.paused) el.pause();
         if (Math.abs(el.currentTime - target) > 0.02) el.currentTime = target;
@@ -1329,10 +1348,34 @@ function syncMedia() {
 function tick(now) {
   if (!state.playing) return;
   const end = totalDur();
-  state.t = playT0 + (now - playClock) / 1000;
-  if (state.t >= end) { state.t = end; pause(); return; }
-  syncMedia(); draw(); updateTime();
+  if (!waitSince) {
+    state.t = Math.max(playT0, playT0 + (now - playClock) / 1000);   // the first tick can be stamped just before play() ran
+    if (state.t >= end) { state.t = end; pause(); return; }
+    syncMedia();
+  }
+  if (exporting && waitForPicture(now)) { requestAnimationFrame(tick); return; }
+  draw(); updateTime();
   requestAnimationFrame(tick);
+}
+function waitForPicture(now) {   // export only: true while the clock stands still
+  const late = waitingMedia();
+  if (!late.length) waitGaveUp = false;
+  if (late.length && !waitGaveUp) {
+    if (!waitSince) {
+      waitSince = now;
+      if (exportRec.state === 'recording') exportRec.pause();
+      for (const a of state.assets.values()) for (const el of [a.el, a.aEl]) if (el && el.pause && !el.paused && !late.includes(el)) { el.pause(); el.__held = true; }
+    }
+    if (now - waitSince < 10000) return true;
+    waitGaveUp = true;   // a file that never gets a picture must not stop the export
+  }
+  if (waitSince) {
+    waitSince = 0;
+    playClock = now; playT0 = state.t;
+    syncMedia();
+    if (exportRec.state === 'paused') exportRec.resume();
+  }
+  return false;
 }
 function play() {
   if (state.playing) return;
@@ -1341,6 +1384,7 @@ function play() {
   if (state.t >= end) state.t = 0;
   if (actx && actx.state === 'suspended') actx.resume();
   state.playing = true;
+  waitSince = 0; waitGaveUp = false;
   playClock = performance.now();
   playT0 = state.t;
   setIcon($('#btn-play'), 'pause', false, 16);
@@ -1349,6 +1393,7 @@ function play() {
 function pause() {
   const was = state.playing;
   state.playing = false;
+  for (const a of state.assets.values()) for (const el of [a.el, a.aEl]) if (el) el.__held = false;
   setIcon($('#btn-play'), 'play', false, 16);
   syncMedia(); draw(); updateTime();
   if (was && onEnd) { const f = onEnd; onEnd = null; f(); }
@@ -1986,18 +2031,22 @@ async function exportVideo() {
   $('#ex-dialog').close();
   const btn = $('#btn-export');
   pause();
+  btn.disabled = true;
+  exporting = true;
   seek(0);
+  for (let i = 0; i < 200 && waitingMedia().length; i++) await new Promise(r => setTimeout(r, 50));   // the recording begins with what is on the canvas now
+  draw();
   const stream = canvas.captureStream(FPS);
-  if (streamDest) streamDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  if (actx && actx.state !== 'running') await Promise.race([actx.resume(), new Promise(r => setTimeout(r, 2000))]).catch(() => {});
+  if (streamDest && actx.state === 'running') streamDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));   // a sound track that never delivers makes Chrome record nothing at all
   const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Math.min(40e6, Math.round(8e6 * (W * H) / (1280 * 720))) });
   const chunks = [];
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   const done = new Promise(res => { rec.onstop = res; });
-  btn.disabled = true;
-  exporting = true;
   btn.textContent = 'Exporting… keep this tab open';
   try {
+    exportRec = rec;
     rec.start(250);
     await new Promise(r => setTimeout(r, 200));
     await new Promise(r => { onEnd = r; play(); });
@@ -2025,6 +2074,7 @@ async function exportVideo() {
     alert('Export failed: ' + e.message);
   } finally {
     exporting = false;
+    exportRec = null;
     draw();
     btn.disabled = false;
     btn.textContent = 'Export…';
