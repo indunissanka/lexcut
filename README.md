@@ -39,18 +39,27 @@ A video editor that runs in your browser on a Mac, with AI voice, subtitles and 
 
 ## Requirements
 
-- macOS on Apple Silicon (M1 or later) with [Homebrew](https://brew.sh), or Windows 10/11 for the editor, export and subtitles (see [Windows](#windows))
+- macOS 14 or later on Apple Silicon (M1 or later) with [Homebrew](https://brew.sh), or Windows 10/11 for the editor, export and subtitles (see [Windows](#windows))
 - Chrome
 - About 6 GB of disk space for everything (about 3 GB without the voice features)
 - Optional: [Claude Code](https://claude.com/claude-code) for the Claude features, and a [Replicate](https://replicate.com) key for the cloud tools
 
 ## Install
 
+### Mac
+
+1. Install [Homebrew](https://brew.sh) if you do not have it. Copy the command from its website into Terminal, then run the "Next steps" commands it prints at the end. This also installs `git`.
+2. In Terminal, run:
+
 ```bash
 git clone https://github.com/indunissanka/lexcut.git
 cd lexcut
 ./install.sh
 ```
+
+3. Open `LexCut` in the `Applications` folder inside your home folder. The editor opens at http://localhost:8765/; use Chrome. `Stop LexCut` in the same folder stops it.
+
+To leave out the voice features and save about 2 GB, run `./install.sh --no-voice` instead. If you see "permission denied", run `bash install.sh`. The first subtitle run downloads the Whisper model (about 3 GB).
 
 The script installs Python 3.11 and ffmpeg (with Homebrew), the transcription environment (`.venv`), the voice environment (`~/.opencut/venv-tts`), and the `LexCut.app` and `Stop LexCut.app` launchers in `~/Applications`. You can run it again at any time; it only adds what is missing.
 
@@ -104,13 +113,13 @@ anything that did not work.
 
 ### Instructions for AI agents
 
-1. **Check the system.** macOS on Apple Silicon: use `install.sh`. Windows 10/11: use the commands under [Windows](#windows). Anything else is not supported; tell the user and stop.
+1. **Check the system.** macOS 14 or later on Apple Silicon (`uname -m` prints `arm64`): use `install.sh` as under [Mac](#mac). Windows 10/11: use the commands under [Windows](#windows). Anything else is not supported; tell the user and stop.
 2. **Ask first.** Tell the user what you will install and the disk space it needs (see [Requirements](#requirements)). Wait for a yes before installing system programs (Homebrew, Python, ffmpeg).
 3. **Choose the folder.** Clone into the user's home folder unless they name another place. If a `lexcut` folder is already there, do not delete or overwrite it: run `git status`, and update with `git pull --ff-only` only if there are no local changes.
 4. **Install.**
-   - macOS: `./install.sh`, or `./install.sh --no-voice` if the user does not want the voice features. It is safe to run again if it stops halfway.
+   - macOS: `./install.sh`, or `./install.sh --no-voice` if the user does not want the voice features. It is safe to run again if it stops halfway. Homebrew asks for the Mac password, so let the user install it themselves in Terminal. The "Summary" at the end shows what is installed; report every line marked `[ ]`.
    - Windows: run the commands one at a time. If `ffmpeg` or `py` is not found right after installing, open a new terminal.
-5. **Start it in the background**, because the server keeps running and does not return: `python3 server.py 8765` on macOS, `.venv\Scripts\python.exe server.py 8765` on Windows. If port 8765 is taken, check whether LexCut is already running there before you choose another port.
+5. **Start it in the background**, because the server keeps running and does not return: `open ~/Applications/LexCut.app` on macOS (or `python3 server.py 8765`), `.venv\Scripts\python.exe server.py 8765` on Windows. If port 8765 is taken, check whether LexCut is already running there before you choose another port.
 6. **Check it.** `http://localhost:8765/api/status` must answer with `"whisper": true`, `http://localhost:8765/` must return the editor page, and `ffmpeg -version` must work. `"speakers"` and `"sinhala"` are `false` without the voice features; that is normal.
 7. **Connect yourself (optional, ask first).** Add the [connector](#claude-connector-mcp) so you can edit the open project. Use the full path to `opencut_mcp.py`. On Windows, use the full path to `.venv\Scripts\python.exe` instead of `python3`.
 8. **Report.** Give the user the address, how to start and stop LexCut, and any step that failed, with its error message.
